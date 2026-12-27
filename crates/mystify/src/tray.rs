@@ -189,9 +189,12 @@ mod imp {
         fn icon_theme_path(&self) -> String {
             String::new()
         }
+        // No icon named "mystify" is installed in any icon theme, and bars that
+        // prefer the name draw a missing-icon square instead of the picture.
+        // With no name they use `icon_pixmap`.
         #[zbus(property)]
         fn icon_name(&self) -> String {
-            "mystify".into()
+            String::new()
         }
         #[zbus(property)]
         fn icon_pixmap(&self) -> Vec<Pixmap> {
@@ -220,7 +223,7 @@ mod imp {
         #[zbus(property)]
         fn tool_tip(&self) -> (String, Vec<Pixmap>, String, String) {
             let t = tip();
-            ("mystify".into(), icon_pixmap(), t.clone(), t)
+            (String::new(), icon_pixmap(), t.clone(), t)
         }
         #[zbus(property)]
         fn item_is_menu(&self) -> bool {
