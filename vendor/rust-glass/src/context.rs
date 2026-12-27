@@ -294,7 +294,9 @@ pub struct Context {
     pub pixels_per_point: f32,
     /// The zoom in use: the one of the app, as far as the window has room for it.
     pub zoom: f32,
-    /// Color behind everything.
+    /// Color behind everything. Where the window can be see-through (see
+    /// [`Context::transparent_window`]), an opacity below 1 lets what is behind
+    /// the window show through wherever nothing opaque is painted over it.
     pub clear_color: Color,
     /// How far glass may be simplified to keep up with the display. Windows
     /// start with [`Quality::Auto`](crate::Quality::Auto), which steps down
@@ -1055,6 +1057,13 @@ impl Context {
     /// True when the window uses the CPU rasterizer instead of GPU shaders.
     pub fn software_renderer(&self) -> bool {
         self.paint.software
+    }
+
+    /// Whether the window can be see-through, so that a see-through
+    /// [`Context::clear_color`] shows what is behind it. Only on Linux, where
+    /// the window has rounded corners and the surface takes premultiplied alpha.
+    pub fn transparent_window(&self) -> bool {
+        cfg!(target_os = "linux") && self.paint.transparent
     }
 
     /// Returns a painter for the whole window, behind all widgets.

@@ -678,6 +678,7 @@ impl<A: App> Host<A> {
         // within a single refresh. That is 8 ms at 120 Hz, and a miss halves the rate.
         config.desired_maximum_frame_latency = FRAME_QUEUE;
         let corner = round_corners(&window, &caps, &mut config, self.app.corner_radius());
+        self.ctx.paint.transparent = corner > 0.0;
         if !cpu { surface.configure(&gpu.device, &config); }
         let renderer = (!cpu).then(|| Renderer::new(&gpu, format));
         let raster = cpu.then(crate::raster::Raster::default);
@@ -751,6 +752,7 @@ impl<A: App> Host<A> {
         });
         match opened {
             Ok((window, access, surface, corner)) => {
+                self.ctx.paint.transparent = corner > 0.0;
                 // Makes the first frame configure the surface.
                 p.config.width = 0;
                 self.app.host_window(window.clone());

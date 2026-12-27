@@ -21,7 +21,11 @@ use bytemuck::{Pod, Zeroable};
 use crate::paint::{Cmd, DrawData, GShapeInst, GlassInst, ImageId, MaskInst, ShapeInst};
 use crate::text::{ATLAS_SIZE, SPRITE_ATLAS_SIZE, TextEngine};
 
-const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
+/// The scene keeps its alpha where the window can let what is behind it show through, which
+/// Linux compositors do. Elsewhere it keeps ten bits of color and no alpha.
+const SCENE_ALPHA: bool = cfg!(target_os = "linux");
+const SCENE_FORMAT: wgpu::TextureFormat =
+    if SCENE_ALPHA { wgpu::TextureFormat::Rgba16Float } else { wgpu::TextureFormat::Rgb10a2Unorm };
 const MIPS: u32 = 6;
 const PAD: u32 = 32;
 const MAX_PROBES: u64 = 512;
@@ -974,9 +978,10 @@ impl Renderer {
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
                         blend,
-                        // The scene keeps no alpha; the half target needs it.
-                        // The output needs it for rounded window corners.
-                        write_mask: if format == SCENE_FORMAT {
+                        // The scene keeps no alpha where the window is opaque; the
+                        // half target needs it. The output needs it for rounded
+                        // window corners and to let the desktop through.
+                        write_mask: if format == SCENE_FORMAT && !SCENE_ALPHA {
                             wgpu::ColorWrites::COLOR
                         } else {
                             wgpu::ColorWrites::ALL
@@ -1776,7 +1781,9 @@ impl Renderer {
             }
         }
         self.release_levels(&plan);
-        if self.full_redraw {
+        // A part of the window cannot be cleared to a see-through color by
+        // painting over it, so then the whole window is drawn again.
+        if self.full_redraw || (SCENE_ALPHA && data.clear[3] < 1.0) {
             self.damage.valid = false;
         }
         let area = match self.damage.find(data, &plan, screen) {
@@ -2078,7 +2085,14 @@ impl Renderer {
             }
             let load = if pi == 0 && whole {
                 let c = data.clear;
-                wgpu::LoadOp::Clear(wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 })
+                // In premultiplied alpha, where the scene keeps it.
+                let a = if SCENE_ALPHA { c[3].clamp(0.0, 1.0) } else { 1.0 };
+                wgpu::LoadOp::Clear(wgpu::Color {
+                    r: (c[0] * a) as f64,
+                    g: (c[1] * a) as f64,
+                    b: (c[2] * a) as f64,
+                    a: a as f64,
+                })
             } else {
                 wgpu::LoadOp::Load
             };

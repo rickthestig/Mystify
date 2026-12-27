@@ -1,12 +1,17 @@
 //! The desktop as the background: the window becomes one sheet of glass over what is behind it.
-//! Only Windows can leave the window out of the picture of the desktop, so only Windows has it.
+//! Windows can leave the window out of a picture of the desktop, which the glass then bends. On
+//! Linux the window itself lets the desktop through, and the compositor blurs it if it blurs
+//! what is behind windows.
 use super::*;
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
 pub use capture::before_move;
 
-pub const AVAILABLE: bool = cfg!(windows);
+/// Whether the desktop can be behind the glass here.
+pub fn possible(ctx: &Context) -> bool {
+    cfg!(windows) || ctx.transparent_window()
+}
 const DIM: u8 = 50;
 pub const MAX_DIM: u8 = 85;
 pub const MAX_BLUR: u8 = 40;
@@ -47,11 +52,21 @@ struct Live {
 #[cfg(not(windows))]
 impl Desktop {
     pub fn set_window(&mut self, _: &Window) {}
-    pub fn sync(&mut self, _: &mut Context, _: Preferences, _: Duration) -> bool {
-        true
+    /// `false` when the window cannot be see-through.
+    pub fn sync(&mut self, ctx: &mut Context, want: Preferences, _: Duration) -> bool {
+        !want.on || possible(ctx)
     }
-    pub fn draw(&mut self, _: &mut Context, _: Preferences, _: bool, _: f32) -> bool {
-        false
+    /// Clears the window to nothing and lays the dimmed background over it, so the desktop shows
+    /// through wherever no panel, picture or text is.
+    pub fn draw(&mut self, ctx: &mut Context, want: Preferences, _: bool, _: f32) -> bool {
+        if !possible(ctx) {
+            return false;
+        }
+        ctx.clear_color.a = 0.;
+        let s = ctx.screen;
+        let dim = want.dim.min(MAX_DIM) as f32 / 100.;
+        ctx.background().fill(s, 0., css::active().bg_top.unwrap_or(Color::hex(0x080714)).fade(dim));
+        true
     }
 }
 
@@ -162,13 +177,14 @@ impl Desk {
         if !self.desktop.sync(ctx, self.extra.desktop, pause) {
             self.extra.desktop.on = false;
             self.save();
-            ctx.toast(Some(Icon::Warning), tr("Windows can’t show the desktop here"));
+            let why = if cfg!(windows) { "Windows can’t show the desktop here" } else { "The desktop can’t show through the window here" };
+            ctx.toast(Some(Icon::Warning), tr(why));
             return false;
         }
         self.extra.desktop.on && self.desktop.draw(ctx, self.extra.desktop, sheet && self.extra.graphics != Graphics::Off, self.look.light)
     }
     pub fn desktop_settings(&mut self, ui: &mut Ui) {
-        if !desktop::AVAILABLE {
+        if !possible(ui.ctx) {
             return;
         }
         if self.setting_switch(ui, tr("Desktop behind the glass"), self.extra.desktop.on) {
@@ -176,13 +192,20 @@ impl Desk {
             self.save();
             ui.ctx.request_repaint();
         }
-        settings::setting_hint(ui, tr("The window becomes glass over your desktop. Screenshots and screen sharing leave Mystify out while this is on."));
+        settings::setting_hint(ui, tr(if cfg!(windows) {
+            "The window becomes glass over your desktop. Screenshots and screen sharing leave Mystify out while this is on."
+        } else {
+            "The window becomes glass over your desktop. Your desktop’s own settings decide whether it is blurred."
+        }));
         if !self.extra.desktop.on {
             return;
         }
         let was = self.extra.desktop;
         self.extra.desktop.dim = self.amount(ui, "desktop-dim", tr("Background dim"), was.dim, MAX_DIM, "%");
-        self.extra.desktop.blur = self.amount(ui, "desktop-blur", tr("Background blur"), was.blur, MAX_BLUR, "");
+        // On Linux the compositor blurs what is behind the window, or does not.
+        if cfg!(windows) {
+            self.extra.desktop.blur = self.amount(ui, "desktop-blur", tr("Background blur"), was.blur, MAX_BLUR, "");
+        }
         if self.extra.desktop != was {
             self.v.color_dirty = true;
             ui.ctx.request_repaint();

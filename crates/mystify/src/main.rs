@@ -845,6 +845,8 @@ impl App for Mystify {
     }
     fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
         self.idle_trimmed = false;
+        // Opaque, unless the desktop shows through the glass in this frame.
+        ctx.clear_color.a = 1.;
         let poll_ms = if self.desk.is_none() && self.task.is_some() {
             25
         } else if self.task.is_some()
