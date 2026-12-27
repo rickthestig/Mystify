@@ -1050,6 +1050,11 @@ pub struct View {
     pub menu_focus: bool,
     pub menu_exit: Option<menus::MenuExit>,
     pub submenu: Option<menus::Submenu>,
+    pub save_menu: Option<save_menu::SaveMenu>,
+    pub save_request: u64,
+    /// What is in the listener's playlists, as far as a heart has asked for it.
+    pub list_contents: HashMap<String, save_menu::Contents>,
+    pub queued_changes: Vec<changes::Change>,
     pub submenu_pos: Vec2,
     pub submenu_time: f64,
     pub right_targets: Vec<(Rect, menus::Menu)>,

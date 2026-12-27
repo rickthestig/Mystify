@@ -853,6 +853,7 @@ impl Desk {
             BarTool::Full if self.v.fullscreen => (Icon::ArrowsOut, "Leave full screen"),
             BarTool::Shuffle => (Self::shuffle_style_icon(self.shuffle_mode()), "Shuffle"),
             BarTool::Repeat if self.audio.repeat == RepeatMode::Track => (Icon::RepeatOne, "Repeat this song"),
+            BarTool::Like if !self.tool_active(tool) => (Icon::HeartOutline, "Liked"),
             _ => {
                 let (glyph, name, _) = tool.info();
                 (glyph, name)
@@ -887,7 +888,8 @@ impl Desk {
                 BarTool::Repeat => self.cycle_repeat_active(),
                 BarTool::Like => {
                     if let Some(t) = self.audio.clone().now_playing.as_ref() {
-                        self.like(ctx, t);
+                        let button = Rect::from_center_size(ctx.pointer_or(ctx.screen.center()), Vec2::splat(34.));
+                        self.press_heart(ctx, t, button);
                     }
                 }
                 BarTool::Song => self.song_menu(ctx),

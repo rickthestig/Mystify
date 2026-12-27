@@ -16,6 +16,13 @@ pub enum Change {
     Delete(String),
     Add(String, Track, String),
     AddMany(String, Vec<Track>, String),
+    /// One song into some lists and out of others, with their addresses and names.
+    Lists {
+        track: Track,
+        liked: Option<bool>,
+        add: Vec<(String, String)>,
+        remove: Vec<String>,
+    },
     Restore(String, Track, Position),
     Remove(String, String),
     Move(String, String, Position),
@@ -80,7 +87,7 @@ impl Change {
             Pin(_, false) => tr("Unpinned"),
             Create(_, true) => tr("Folder created"),
             Create(_, false) | Collect(..) => tr("Playlist created"),
-            Edit(..) => tr("Changes saved"),
+            Edit(..) | Lists { .. } => tr("Changes saved"),
             Public(_, true) => tr("Made public"),
             Public(_, false) => tr("Made private"),
             Delete(_) => tr("Removed from library"),
@@ -154,6 +161,24 @@ impl Change {
                 let uris: Vec<String> = ts.iter().map(local_files::spotify_playlist_uri).collect();
                 actions::add_to_playlist(a, &u, &uris, Position::Bottom, None).await?;
             }
+            Lists { track, liked, add, remove } => {
+                match liked {
+                    Some(true) => actions::like_tracks(a, &[track.uri.clone()]).await?,
+                    Some(false) => actions::unlike_tracks(a, &[track.uri.clone()]).await?,
+                    None => (),
+                }
+                for (u, _) in add {
+                    actions::add_to_playlist(a, &u, &[track.uri.clone()], Position::Bottom, None).await?
+                }
+                for u in remove {
+                    let page = load_playlist_for(&SpClient::new(a.clone()), a, &u, Some(user)).await?;
+                    let ids: Vec<String> = page.tracks.iter().zip(&page.uids).filter(|(t, id)| t.uri == track.uri && !id.is_empty()).map(|(_, id)| id.clone()).collect();
+                    if ids.is_empty() {
+                        return Err(SpotifyError::Status { status: 0, body: "the song has no row to remove".into() });
+                    }
+                    actions::remove_from_playlist(a, &u, &ids).await?
+                }
+            }
             Restore(u, t, pos) => {
                 let uri = local_files::spotify_playlist_uri(&t);
                 actions::add_to_playlist(a, &u, &[uri], pos, None).await?
@@ -168,6 +193,10 @@ impl Change {
         match self {
             Follow(u, _) => vec![Route::User(u.clone())],
             Like(..) | LikeMany(_) => vec![Route::item(LIKED), Route::library()],
+            Lists { liked, add, remove, .. } => {
+                let lists = add.iter().map(|(u, _)| u).chain(remove).map(|u| Route::item(u));
+                lists.chain(liked.map(|_| Route::item(LIKED))).chain([Route::library()]).collect()
+            }
             Add(u, ..) | AddMany(u, ..) | Restore(u, ..) | Remove(u, _) | Move(u, ..) | Edit(u, ..) | Public(u, _)
                 if !u.contains(":folder:") =>
             {
@@ -258,6 +287,23 @@ impl Change {
                             }
                         }
                     }
+                    Lists { track, add, .. } if add.iter().any(|(u, _)| *u == l.uri) => {
+                        l.tracks.push(track.clone());
+                        l.uids.push(String::new())
+                    }
+                    Lists { track, liked, remove, .. } => {
+                        if remove.contains(&l.uri) || *liked == Some(false) {
+                            l.uids.resize(l.tracks.len(), String::new());
+                            let keep: Vec<bool> = l.tracks.iter().map(|t| t.uri != track.uri).collect();
+                            let mut rows = keep.iter();
+                            l.tracks.retain(|_| *rows.next().unwrap());
+                            let mut rows = keep.iter();
+                            l.uids.retain(|_| *rows.next().unwrap());
+                        } else if *liked == Some(true) {
+                            l.tracks.insert(0, track.clone());
+                            l.uids.insert(0, String::new())
+                        }
+                    }
                     Edit(_, n, d) => {
                         l.title = n.clone();
                         l.description = d.clone()
@@ -338,6 +384,7 @@ impl Desk {
         };
         let recent = match &c {
             Add(u, _, name) | AddMany(u, _, name) => Some((u.clone(), name.clone())),
+            Lists { add, .. } => add.first().cloned(),
             Create(name, false) if self.v.create_add_track.is_some() => Some((String::new(), name.clone())),
             _ => None,
         };
@@ -349,7 +396,7 @@ impl Desk {
             _ => false,
         };
         let mut keys = c.keys();
-        if !matches!(c, Like(..) | LikeMany(_) | Follow(..) | Add(..) | AddMany(..) | Restore(..) | Remove(..) | Move(..)) {
+        if !matches!(c, Like(..) | LikeMany(_) | Lists { .. } | Follow(..) | Add(..) | AddMany(..) | Restore(..) | Remove(..) | Move(..)) {
             keys.extend(
                 self.pages
                     .keys()
@@ -366,11 +413,11 @@ impl Desk {
             }
         }
         let liked = match &c {
-            Like(t, _) => vec![(t.uri.clone(), self.likes.contains(&t.uri))],
+            Like(t, _) | Lists { track: t, liked: Some(_), .. } => vec![(t.uri.clone(), self.likes.contains(&t.uri))],
             LikeMany(ts) => ts.iter().map(|t| (t.uri.clone(), self.likes.contains(&t.uri))).collect(),
             _ => Vec::new(),
         };
-        if let Like(t, val) = &c {
+        if let Like(t, val) | Lists { track: t, liked: Some(val), .. } = &c {
             if *val {
                 self.likes.insert(t.uri.clone());
             } else {
@@ -461,6 +508,7 @@ impl Desk {
         match res {
             Err(msg) => {
                 self.v.create_add_track = None;
+                self.v.list_contents.clear();
                 if let Some((u, value)) = undo.membership {
                     self.v.membership.insert(u, value);
                 }

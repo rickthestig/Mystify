@@ -55,6 +55,11 @@ impl Desk {
             Event::Credits(uri, result) => self.credits_loaded(ctx, &uri, result),
             Event::ConnectTracks(requested, tracks) => self.remote_tracks_loaded(requested, tracks),
             Event::Earlier(tracks) => self.player.send(PlayerCommand::SetEarlier(tracks)),
+            Event::SaveLists(request, lists) => self.save_lists_found(request, lists),
+            Event::SaveContents(uri, contents) => {
+                self.v.list_contents.insert(uri, contents);
+            }
+            Event::SaveLoaded(request) => self.save_lists_loaded(request),
             Event::ExtensionTracks(run, id, tracks, to) => self.extension_tracks(run, id, tracks, to),
             Event::PickedExtension(Some(path)) => self.install_extension(ctx, std::path::Path::new(&path)),
             Event::PickedExtension(None) => (),

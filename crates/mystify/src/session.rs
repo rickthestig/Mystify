@@ -1907,6 +1907,7 @@ impl Desk {
         self.tick_everyday(ctx);
         self.discover_tick(ctx);
         self.poll_playlist_add(ctx);
+        self.poll_queued_changes(ctx);
         self.touch_library();
         self.remember_played();
         self.dj_tick(ctx);

@@ -51,6 +51,7 @@ mod own_sections;
 mod pages;
 mod playback;
 mod proxy;
+mod save_menu;
 mod session;
 #[cfg(windows)]
 mod setup;

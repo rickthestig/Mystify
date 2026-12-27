@@ -71,6 +71,10 @@ pub enum Event {
     PictureShared(listening::picture::Shared),
     /// Songs played before a restart, the latest first.
     Earlier(Vec<Track>),
+    /// The listener's playlists for the menu of a heart, what is in one of them, and the end of it.
+    SaveLists(u64, Vec<LibraryItem>),
+    SaveContents(String, save_menu::Contents),
+    SaveLoaded(u64),
     /// Songs for an extension: its run, its request, and what they are for.
     ExtensionTracks(u64, u64, Vec<Track>, extensions::TrackUse),
     /// Friend Activity feed entries (or a short error message).
@@ -682,6 +686,56 @@ impl Jobs {
             }
         });
     }
+    /// Finds out what is in the listener's playlists in `library`, also in those of its folders.
+    pub fn saved_in(&self, request: u64, library: Vec<LibraryItem>) {
+        const AT_ONCE: usize = 8;
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let user = (!j.user.is_empty()).then_some(j.user.as_str());
+            let mut lists: Vec<LibraryItem> = Vec::new();
+            let mut todo = library;
+            let mut folders = 0;
+            while let Some(item) = todo.pop() {
+                if save_menu::own_playlist(&item) {
+                    if !lists.iter().any(|l| l.uri == item.uri) {
+                        lists.push(item);
+                    }
+                } else if item.kind == LibraryKind::Folder && folders < 50 {
+                    folders += 1;
+                    if let Ok(folder) = load_library_folder(&pf, user, Some(&item.uri)).await {
+                        todo.extend(folder.items);
+                    }
+                }
+            }
+            let uris: Vec<String> = lists.iter().map(|l| l.uri.clone()).collect();
+            j.send(Event::SaveLists(request, lists));
+            let mut running = tokio::task::JoinSet::new();
+            for uri in uris {
+                if running.len() >= AT_ONCE {
+                    running.join_next().await;
+                }
+                let j = j.clone();
+                running.spawn(async move {
+                    if let Ok(Some(contents)) = tokio::time::timeout(Duration::from_secs(10), j.contents(&uri)).await {
+                        j.send(Event::SaveContents(uri, contents));
+                    }
+                });
+            }
+            while running.join_next().await.is_some() {}
+            j.send(Event::SaveLoaded(request));
+        });
+    }
+    /// The addresses in a playlist, which is one small request however long it is.
+    async fn contents(&self, uri: &str) -> Option<save_menu::Contents> {
+        #[cfg(feature = "lab")]
+        if lab::fixture::active() {
+            let Ok(Page::List(l)) = self.fetch(&Route::item(uri)).await else { return None };
+            return Some(save_menu::Contents { uris: l.tracks.iter().map(|t| t.uri.clone()).collect(), total: l.total_tracks, complete: true, updated: 0 });
+        }
+        let v = SpClient::new(self.api.clone()).playlist_v2_json(uri).await.ok()?;
+        playlist_contents(&v)
+    }
     pub fn connect_tracks(&self, uris: Vec<String>) {
         let j = self.clone();
         tokio::spawn(async move {
@@ -1036,3 +1090,24 @@ fn measure_cache_bytes(cache: &AudioCache) -> u64 {
 pub const VW: u32 = 288;
 pub const VH: u32 = 512;
 pub const FPS: f64 = 20.;
+
+fn playlist_contents(v: &serde_json::Value) -> Option<save_menu::Contents> {
+    let number = |v: &serde_json::Value| v.as_u64().or_else(|| v.as_str()?.parse().ok());
+    let total = v.get("length").and_then(number)?;
+    let items = v.pointer("/contents/items").and_then(|i| i.as_array()).map_or(&[][..], |i| i);
+    Some(save_menu::Contents {
+        uris: items.iter().filter_map(|i| i.get("uri")?.as_str().map(str::to_owned)).collect(),
+        total,
+        complete: items.len() as u64 >= total,
+        updated: v.get("timestamp").and_then(number).unwrap_or_default(),
+    })
+}
+
+#[test]
+fn a_shortened_playlist_is_not_taken_for_all_of_it() {
+    let list = |length: u64| serde_json::json!({ "length": length, "timestamp": "1700000000000", "contents": { "items": [{ "uri": "spotify:track:a" }] } });
+    let all = playlist_contents(&list(1)).unwrap();
+    assert!(all.complete && all.uris.contains("spotify:track:a") && all.updated == 1_700_000_000_000);
+    assert!(!playlist_contents(&list(200)).unwrap().complete);
+    assert!(playlist_contents(&serde_json::json!({})).is_none());
+}

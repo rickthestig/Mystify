@@ -2104,6 +2104,7 @@ impl Desk {
     pub fn over(&self, ui: &Ui, a: Rect) -> bool {
         let above = |p| {
             self.v.menu.is_some()
+                || self.v.save_menu.as_ref().is_some_and(|m| m.covers(p))
                 || [Self::sort_id(), Self::more_id()].iter().any(|id| ui.ctx.popup_open(*id))
                 || self.v.search_history_open
                 || self.v.floating.iter().any(|r| r.contains(p))
@@ -2116,20 +2117,22 @@ impl Desk {
             return;
         }
         let on = self.saved(&t.uri);
-        let (r, h) = hit(ui, key, a, if on { tr("Remove from Liked Songs") } else { tr("Add to Liked Songs") });
+        let menu = on && t.uri.starts_with("spotify:track:");
+        let label = if menu { tr("Add to playlist") } else if on { tr("Remove from Liked Songs") } else { tr("Add to Liked Songs") };
+        let (r, h) = hit(ui, key, a, label);
         if css::spotify() {
             let c = if on { accent_color() } else { muted_color().lerp(text_color(), h).fade(shown.max(h)) };
             ui.painter().icon(a.center(), 18., if on { Icon::CheckCircle } else { Icon::PlusCircle }, c);
             if r.clicked() {
-                self.like(ui.ctx, t)
+                self.press_heart(ui.ctx, t, a)
             }
             return;
         }
         let c = if on { PINK.fade(0.86 + 0.14 * h) } else { muted_color().lerp(WHITE, h).fade(shown.max(h)) };
         let d = press(ui, &r);
-        ui.painter().icon(a.center(), 17. + h - d * 2., Icon::Heart, c);
+        ui.painter().icon(a.center(), 17. + h - d * 2., if on { Icon::Heart } else { Icon::HeartOutline }, c);
         if r.clicked() {
-            self.like(ui.ctx, t)
+            self.press_heart(ui.ctx, t, a)
         }
     }
     /// Artist names as links. Returns whether one of them took a right click.

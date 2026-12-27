@@ -345,6 +345,9 @@ impl Desk {
         if show_news {
             ctx.set_focus(None);
         } else if self.v.menu.is_none() {
+            if self.v.save_menu.is_some() && ctx.input.take_key(Key::Escape) {
+                self.close_save_menu(ctx);
+            }
             self.keys(ctx);
         }
         self.v.editing = false;
@@ -809,6 +812,7 @@ impl Desk {
     /// Menus, dialogs and the DJ, above whatever the layout has drawn.
     fn overlays(&mut self, ctx: &mut Context, show_news: bool) {
         self.dj_panel(ctx);
+        self.save_menu(ctx);
         self.menu(ctx);
         self.credits_modal(ctx);
         self.artist_modal(ctx);
