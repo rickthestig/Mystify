@@ -4,6 +4,8 @@ name: Checks
 on:
   workflow_dispatch:
   pull_request:
+  push:
+    branches: ["dry-run/**"]
 
 permissions:
   contents: read
@@ -39,3 +41,12 @@ jobs:
       - name: Build
         if: ${{ !cancelled() }}
         run: cargo build --locked --release -p mystify
+      - name: Pack for trying it out
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: tar -czf mystify-linux.tar.gz -C target/release Mystify
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        with:
+          name: mystify-linux
+          path: mystify-linux.tar.gz
+          if-no-files-found: error
