@@ -116,7 +116,7 @@ jobs:
           docker run --rm -v "$PWD/pr:/pr" -v "$PWD/tools/scripts:/tools:ro" -v "$PWD/dist:/dist" \
             -e CARGO_TERM_COLOR=always ubuntu:22.04 bash /tools/build-pr.sh
       - name: Start it on several distributions
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && hashFiles('dist/SHA256SUMS.txt') != '' }}
         run: |
           failed=()
           for image in ubuntu:22.04 ubuntu:24.04 debian:13 fedora:latest archlinux:latest; do
