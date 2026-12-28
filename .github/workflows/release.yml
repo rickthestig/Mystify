@@ -1,4 +1,6 @@
-# Makes the Windows installer and publishes it as a GitHub release.
+# Makes the Windows installer and the Linux program and publishes them as a GitHub release.
+# The Linux files only join a release when they passed every test in linux.yml. When they did not,
+# the Windows release goes out without them.
 # A release only happens when someone starts this by hand on main. A pull request that touches the
 # installer builds the same files to try them, and publishes nothing.
 name: Release
@@ -69,9 +71,17 @@ jobs:
           path: dist/windows/
           if-no-files-found: error
 
-  publish:
+  # On a pull request Checks already does this.
+  linux:
     if: github.event_name == 'workflow_dispatch'
-    needs: [check, windows]
+    needs: check
+    uses: ./.github/workflows/linux.yml
+
+  publish:
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch'
+      && needs.check.result == 'success' && needs.windows.result == 'success'
+    needs: [check, windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -81,13 +91,35 @@ jobs:
         with:
           name: windows
           path: files
+      - uses: actions/download-artifact@v4
+        if: needs.linux.result == 'success'
+        with:
+          name: mystify-linux
+          path: linux
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
+          LINUX: ${{ needs.linux.result }}
         run: |
           (cd files && sha256sum -c SHA256SUMS.txt)
           tail -n +2 RELEASE_NOTES.md > notes.md
+          if [ "$LINUX" = success ]; then
+            (cd linux && sha256sum -c SHA256SUMS.txt)
+            # One list of checksums for all files: the app reads it when it updates itself.
+            cat linux/SHA256SUMS.txt >> files/SHA256SUMS.txt
+            mv linux/Mystify-* files/
+            (cd files && sha256sum -c SHA256SUMS.txt)
+            name=Mystify-$VERSION-linux-x86_64
+            {
+              echo
+              echo "**Linux (experimental, x86_64):** \`$name.tar.gz\` has the program, an icon and a"
+              echo "desktop entry, with the steps in \`INSTALL.txt\`. \`$name\` is the program alone, which"
+              echo "Mystify uses to update itself."
+            } >> notes.md
+          else
+            echo "::warning::The Linux build did not pass its tests ($LINUX), so this release has no Linux files."
+          fi
           # GitHub adds the list of merged pull requests and the link to all changes, once there is
           # an earlier release to compare with.
           changes=()

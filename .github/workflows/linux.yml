@@ -1,0 +1,90 @@
+# Builds, tests and packs Mystify for Linux, then starts the packed program on several
+# distributions. Checks runs it for every pull request, Release for every release. It publishes
+# nothing itself: whoever calls it finds the files in the artifact "mystify-linux".
+name: Linux
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    # The oldest Ubuntu there is a runner for. A program built here also runs on newer systems.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libasound2-dev libssl-dev
+          # Vulkan on the CPU (lavapipe), so shaders and pipelines can be tried without a GPU.
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --locked --no-fail-fast -p rust-glass -p mystify -p mystify-player -p mystify-audio -p mystify-core -p mystify-proto
+      # WGSL is only compiled when the program starts, so draw once on a software adapter.
+      - name: Draw on a software adapter
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast -p rust-glass -p mystify -p mystify-player -p mystify-audio -p mystify-core -p mystify-proto --tests see_through_glass -- --ignored --nocapture
+      - name: Build
+        if: ${{ !cancelled() }}
+        run: cargo build --locked --release -p mystify
+      - name: Package
+        if: ${{ !cancelled() }}
+        run: ./scripts/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mystify-linux
+          path: dist/linux/
+          if-no-files-found: error
+
+  try:
+    name: Start on ${{ matrix.image }}
+    needs: build
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:13', 'fedora:latest', 'archlinux:latest']
+    steps:
+      - uses: actions/checkout@v4
+      - name: What Mystify and the test need
+        run: |
+          if command -v apt-get; then
+            apt-get update
+            apt-get install -y --no-install-recommends libasound2-dev libssl3 libvulkan1 \
+              mesa-vulkan-drivers libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 \
+              xvfb xdotool imagemagick weston
+          elif command -v dnf; then
+            dnf install -y --setopt=install_weak_deps=False alsa-lib openssl-libs vulkan-loader \
+              mesa-vulkan-drivers libxkbcommon-x11 libX11-xcb libXcursor libXi \
+              xorg-x11-server-Xvfb xdotool ImageMagick weston diffutils tar gzip
+          else
+            pacman -Syu --noconfirm --needed alsa-lib openssl vulkan-icd-loader vulkan-swrast \
+              libxkbcommon-x11 libx11 libxcursor libxi xorg-server-xvfb xdotool imagemagick weston
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: mystify-linux
+          path: files
+      - name: Unpack and start it
+        env:
+          # Mesa 23, the CPU driver of Ubuntu 22.04, shows see-through X11 windows black. Without
+          # Composite there are none, and Mystify opens an ordinary window.
+          XVFB_ARGS: ${{ matrix.image == 'ubuntu:22.04' && '-extension Composite' || '' }}
+        run: ./scripts/test-linux.sh files report
+      - name: Name for the report
+        if: ${{ !cancelled() }}
+        id: name
+        run: echo "image=$(echo '${{ matrix.image }}' | tr ':' '-')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-report-${{ steps.name.outputs.image }}
+          path: report/

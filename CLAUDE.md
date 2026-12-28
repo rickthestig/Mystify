@@ -17,5 +17,7 @@ is not a reason. When they ask:
    without installing.
 3. Get that into `main`.
 4. Run the `Release` workflow on `main`. It tests, builds the Windows installer, and publishes the
-   release with its tag, checksums and list of changes.
+   release with its tag, checksums and list of changes. It adds the Linux files, and a line about
+   them under the notes, when they pass `scripts/test-linux.sh` on every distribution in
+   `linux.yml`; if they do not, the release goes out without them and the run shows a warning.
 5. Look at the finished release, then give the owner its link.
