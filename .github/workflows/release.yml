@@ -8,6 +8,7 @@ name: Release
 on:
   push:
     branches: ['dry-run/**']
+    paths: ['crates/**', 'scripts/test-linux*', '.github/workflows/linux.yml']
   workflow_dispatch:
   pull_request:
     paths:

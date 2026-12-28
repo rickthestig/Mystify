@@ -39,7 +39,7 @@ jobs:
       - id: list
         env:
           GH_TOKEN: ${{ github.token }}
-          ONE: ${{ inputs.pr || '90' }}
+          ONE: ${{ inputs.pr }}
         run: |
           prs='[]'
           add() {
