@@ -21,6 +21,52 @@ use bytemuck::{Pod, Zeroable};
 use crate::paint::{Cmd, DrawData, GShapeInst, GlassInst, ImageId, MaskInst, ShapeInst};
 use crate::text::{ATLAS_SIZE, SPRITE_ATLAS_SIZE, TextEngine};
 
+/// Keeps NVIDIA's Vulkan driver out of the process on a Linux machine that also has another GPU,
+/// which `Options::low_power` renders on. Loaded, the NVIDIA driver keeps
+/// `/dev/nvidia*` open for as long as the instance lives, which can keep the NVIDIA GPU from
+/// sleeping. Does nothing when the user steers the GPU choice, or when no other driver is
+/// installed. Call it first in `main`, before any thread starts.
+pub fn hide_unused_nvidia_vulkan() {
+    #[cfg(target_os = "linux")]
+    {
+        use std::{env, fs};
+        const STEERED: &[&str] = &[
+            "VK_LOADER_DRIVERS_SELECT",
+            "VK_LOADER_DRIVERS_DISABLE",
+            "VK_DRIVER_FILES",
+            "VK_ICD_FILENAMES",
+            "__NV_PRIME_RENDER_OFFLOAD",
+            "__VK_LAYER_NV_optimus",
+            "DRI_PRIME",
+            "MESA_VK_DEVICE_SELECT",
+        ];
+        if STEERED.iter().any(|v| env::var_os(v).is_some()) {
+            return;
+        }
+        let entries = |dir: &str| fs::read_dir(dir).into_iter().flatten().flatten();
+        // PCI vendors of the render nodes; reading them does not wake a sleeping GPU.
+        let vendors: Vec<String> = entries("/sys/class/drm")
+            .filter(|e| e.file_name().to_string_lossy().starts_with("renderD"))
+            .filter_map(|e| fs::read_to_string(e.path().join("device/vendor")).ok())
+            .map(|v| v.trim().to_owned())
+            .collect();
+        let nvidia = vendors.iter().any(|v| v == "0x10de");
+        let other = vendors.iter().any(|v| v != "0x10de");
+        // Another hardware driver has to stay, or there is no adapter left (lavapipe is software).
+        let other_driver = ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d", "/usr/local/share/vulkan/icd.d"]
+            .into_iter()
+            .flat_map(entries)
+            .any(|e| {
+                let n = e.file_name().to_string_lossy().to_lowercase();
+                n.ends_with(".json") && !n.contains("nvidia") && !n.starts_with("lvp")
+            });
+        if nvidia && other && other_driver {
+            // SAFETY: called first in `main`, before the process has any other thread.
+            unsafe { env::set_var("VK_LOADER_DRIVERS_DISABLE", "*nvidia*") };
+        }
+    }
+}
+
 /// The scene keeps its alpha where the window can let what is behind it show through, which
 /// Linux compositors do. Elsewhere it keeps ten bits of color and no alpha.
 const SCENE_ALPHA: bool = cfg!(target_os = "linux");

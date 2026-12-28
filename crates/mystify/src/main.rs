@@ -1226,6 +1226,7 @@ fn larger_monitors_get_a_larger_interface() {
 }
 
 fn main() {
+    rust_glass::hide_unused_nvidia_vulkan();
     native::tune_allocator();
     let _ = i18n::init_for_launch();
     if let Err(error) = run_app() {

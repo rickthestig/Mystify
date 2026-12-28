@@ -43,6 +43,7 @@ pub mod color;
 pub mod context;
 pub mod geometry;
 pub(crate) mod gpu;
+pub use gpu::hide_unused_nvidia_vulkan;
 mod raster;
 pub mod headless;
 pub mod icon;
