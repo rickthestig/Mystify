@@ -14,6 +14,13 @@ jobs:
     name: Build
     # The oldest Ubuntu there is a runner for. A program built here also runs on newer systems.
     runs-on: ubuntu-22.04
+    env:
+      # Puts OpenSSL into the program. Distributions have either version 3 or 4, and a program
+      # linked against one does not start on the other. It still uses the certificates of the
+      # system it runs on. Without the two folders the build ignores the first line.
+      OPENSSL_STATIC: 1
+      OPENSSL_LIB_DIR: /usr/lib/x86_64-linux-gnu
+      OPENSSL_INCLUDE_DIR: /usr/include
     steps:
       - uses: actions/checkout@v4
       - name: Linux libraries
@@ -55,20 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: What Mystify and the test need
-        run: |
-          if command -v apt-get; then
-            apt-get update
-            apt-get install -y --no-install-recommends libasound2-dev libssl3 libvulkan1 \
-              mesa-vulkan-drivers libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 \
-              xvfb xdotool imagemagick weston
-          elif command -v dnf; then
-            dnf install -y --setopt=install_weak_deps=False alsa-lib openssl-libs vulkan-loader \
-              mesa-vulkan-drivers libxkbcommon-x11 libX11-xcb libXcursor libXi \
-              xorg-x11-server-Xvfb xdotool ImageMagick weston diffutils tar gzip
-          else
-            pacman -Syu --noconfirm --needed alsa-lib openssl vulkan-icd-loader vulkan-swrast \
-              libxkbcommon-x11 libx11 libxcursor libxi xorg-server-xvfb xdotool imagemagick weston
-          fi
+        run: ./scripts/test-linux-needs.sh
       - uses: actions/download-artifact@v4
         with:
           name: mystify-linux
