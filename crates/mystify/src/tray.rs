@@ -35,6 +35,12 @@ pub fn show() {
     imp::push(Command::Show)
 }
 
+/// Plays or pauses as the play button does, which starts Liked Songs when nothing is loaded.
+#[cfg(target_os = "linux")]
+pub fn toggle() {
+    imp::push(Command::Toggle)
+}
+
 pub fn next() -> Option<Command> {
     imp::next()
 }
