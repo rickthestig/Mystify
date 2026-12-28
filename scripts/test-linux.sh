@@ -120,13 +120,13 @@ until_true 20 test -S "$home/run/mystify-test" || fail "Wayland: weston did not 
 "${clean[@]}" WAYLAND_DISPLAY=mystify-test WAYLAND_DEBUG=1 "$app" > "$work/messages" 2>&1 &
 pid=$!
 started+=("$pid")
-# With WAYLAND_DEBUG every message is written down. A picture handed over and released or shown
-# again means the compositor took it.
+# With WAYLAND_DEBUG every message is written down. The compositor says that it showed a picture
+# (newer Mesa asks for that), or gives its buffer back once it is done with it.
 shown() {
   alive "$pid" || { tail -n 200 "$work/messages" > "$report/wayland.txt"; fail "Wayland: Mystify stopped while starting"; }
   grep -q 'xdg_toplevel.*set_title("Mystify")' "$work/messages" &&
     grep -q 'wl_surface.*attach(wl_buffer' "$work/messages" &&
-    grep -q 'wl_buffer.*release()' "$work/messages"
+    grep -Eq 'wp_presentation_feedback.*presented\(|wl_buffer.*release\(\)' "$work/messages"
 }
 until_true 60 shown || { tail -n 200 "$work/messages" > "$report/wayland.txt"; fail "Wayland: no picture reached the screen"; }
 sleep 10
