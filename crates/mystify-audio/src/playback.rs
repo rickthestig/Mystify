@@ -691,6 +691,17 @@ enum Stream {
     },
 }
 
+impl Stream {
+    /// A sound server stream is corked while the music is paused, so the device can sleep.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    fn set_paused(&self, paused: bool) {
+        #[cfg(target_os = "linux")]
+        if let Self::Server(stream) = self {
+            stream.set_paused(paused);
+        }
+    }
+}
+
 // Only a sound server resamples for us and wants to know what plays.
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 impl Output {
@@ -1167,6 +1178,9 @@ impl Player {
             fx.limit_buffer(output, out_ch);
             sh.gain.store(fade.to_bits(), Ordering::Relaxed);
         })?;
+        if !playing {
+            stream.set_paused(true);
+        }
         thread::spawn(move || run_stream_producer(reader, song, out_rate, out_channels));
         Ok(Self {
             inner: PlayerInner::Stream(StreamInner {
@@ -1435,8 +1449,13 @@ impl Player {
         }
     }
 
+    fn stream(&self) -> &Stream {
+        let (PlayerInner::Full(FullInner { stream, .. }) | PlayerInner::Stream(StreamInner { stream, .. })) = &self.inner;
+        stream
+    }
+
     pub fn toggle_pause(&self) -> bool {
-        match &self.inner {
+        let now = match &self.inner {
             PlayerInner::Full(f) => {
                 let now = !f.playing.load(Ordering::Relaxed);
                 f.playing.store(now, Ordering::Relaxed);
@@ -1447,7 +1466,9 @@ impl Player {
                 s.shared.playing.store(now, Ordering::Relaxed);
                 now
             }
-        }
+        };
+        self.stream().set_paused(!now);
+        now
     }
 
     pub fn pause(&self) {
@@ -1455,6 +1476,7 @@ impl Player {
             PlayerInner::Full(f) => f.playing.store(false, Ordering::Relaxed),
             PlayerInner::Stream(s) => s.shared.playing.store(false, Ordering::Relaxed),
         }
+        self.stream().set_paused(true);
     }
 
     pub fn resume(&self) {
@@ -1462,6 +1484,7 @@ impl Player {
             PlayerInner::Full(f) => f.playing.store(true, Ordering::Relaxed),
             PlayerInner::Stream(s) => s.shared.playing.store(true, Ordering::Relaxed),
         }
+        self.stream().set_paused(false);
     }
 
     /// Fades the current output to silence without cutting the waveform, then

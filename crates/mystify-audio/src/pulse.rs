@@ -11,6 +11,7 @@ use pulseaudio::{Client, PlaybackSource, PlaybackStream};
 use std::ffi::CString;
 use std::os::unix::net::UnixStream;
 use std::pin::Pin;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::task::{Context, Poll};
 use std::thread;
 use std::time::Duration;
@@ -22,6 +23,9 @@ pub const CHANNELS: u16 = 2;
 /// for more once 20 ms are gone, so 80 of these are left to bridge a busy desktop. Pause and volume
 /// still feel immediate.
 pub const BUFFER: Duration = Duration::from_millis(160);
+/// How long a pause lasts before its stream is corked: by then the fade to silence and what the
+/// server held have been heard. A corked stream lets the server put the device to sleep.
+const SETTLE: Duration = Duration::from_millis(600);
 
 /// Connects to the sound server. `None` without one, and then ALSA has to do.
 pub fn connect() -> Option<Client> {
@@ -97,7 +101,11 @@ impl PlaybackSource for Frames {
 }
 
 /// A stream that plays until it is dropped.
-pub struct Stream(PlaybackStream);
+pub struct Stream {
+    stream: PlaybackStream,
+    /// Tells the corker of the stream whether the music is paused.
+    paused: mpsc::Sender<bool>,
+}
 
 /// Plays what `fill` writes on `sink`, or on the default device and wherever that moves.
 pub fn play(
@@ -129,15 +137,55 @@ pub fn play(
         ..Default::default()
     };
     let source = Frames { fill: Box::new(fill), samples: Vec::new() };
-    block_on(server.create_playback_stream(params, source))
-        .map(Stream)
-        .map_err(|e| format!("sound server: {e}"))
+    let stream = block_on(server.create_playback_stream(params, source))
+        .map_err(|e| format!("sound server: {e}"))?;
+    let (paused, wishes) = mpsc::channel();
+    let corker = stream.clone();
+    thread::spawn(move || cork_while_paused(&corker, &wishes));
+    Ok(Stream { stream, paused })
+}
+
+/// Corks the stream once a pause has been heard and uncorks it as soon as the music goes on. A
+/// stream that only plays silence keeps the device awake. Ends with the stream.
+fn cork_while_paused(stream: &PlaybackStream, wishes: &mpsc::Receiver<bool>) {
+    // A pause began and the stream is not corked yet.
+    let mut due = false;
+    let mut corked = false;
+    loop {
+        let paused = if due {
+            match wishes.recv_timeout(SETTLE) {
+                Ok(paused) => paused,
+                Err(RecvTimeoutError::Timeout) => {
+                    due = false;
+                    corked = block_on(stream.cork()).is_ok();
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            let Ok(paused) = wishes.recv() else { return };
+            paused
+        };
+        if paused {
+            due = !corked;
+        } else {
+            due = false;
+            if corked {
+                corked = block_on(stream.uncork()).is_err();
+            }
+        }
+    }
 }
 
 impl Stream {
     /// The server is gone, as after a restart of PipeWire, and nothing will be heard any more.
     pub fn is_lost(&self) -> bool {
-        self.0.source_eof().now_or_never().is_some()
+        self.stream.source_eof().now_or_never().is_some()
+    }
+
+    /// While the music is paused the stream is corked, once the fade has been heard.
+    pub fn set_paused(&self, paused: bool) {
+        let _ = self.paused.send(paused);
     }
 }
 
@@ -145,7 +193,7 @@ impl Drop for Stream {
     /// The server still holds the end of the track, or of the fade that hides a cut. It gets the
     /// time to play that before the stream goes.
     fn drop(&mut self) {
-        let stream = self.0.clone();
+        let stream = self.stream.clone();
         let _ = stream.drain().now_or_never();
         thread::spawn(move || {
             thread::sleep(BUFFER * 3);
@@ -234,5 +282,54 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_pause_that_was_heard_corks_the_stream_and_play_uncorks_it() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        // Nothing may hang the test if no cork comes.
+        theirs.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // A sound server that takes one stream and notes when it is corked and uncorked.
+        let corks = thread::spawn(move || {
+            let mut socket = BufReader::new(theirs);
+            let (seq, _) = read_command_message(&mut socket, MAX_VERSION).unwrap();
+            let hello = AuthReply {
+                version: MAX_VERSION,
+                use_memfd: false,
+                use_shm: false,
+            };
+            write_reply_message(socket.get_mut(), seq, &hello, MAX_VERSION).unwrap();
+            let (seq, _) = read_command_message(&mut socket, MAX_VERSION).unwrap();
+            let named = SetClientNameReply { client_id: 1 };
+            write_reply_message(socket.get_mut(), seq, &named, MAX_VERSION).unwrap();
+            let (seq, _) = read_command_message(&mut socket, MAX_VERSION).unwrap();
+            let created = CreatePlaybackStreamReply::default();
+            write_reply_message(socket.get_mut(), seq, &created, MAX_VERSION).unwrap();
+            let mut corks = Vec::new();
+            while corks.len() < 2 {
+                let (seq, command) = read_command_message(&mut socket, MAX_VERSION).unwrap();
+                if let Command::CorkPlaybackStream(params) = command {
+                    corks.push((params.cork, Instant::now()));
+                }
+                write_ack_message(socket.get_mut(), seq).unwrap();
+            }
+            corks
+        });
+        let server = greet(ours).unwrap();
+        let stream = play(&server, None, 44_100, "Vera Lund - Low Sun", |out| out.fill(0.)).unwrap();
+        // Play again before the pause was heard: nothing to cork.
+        stream.set_paused(true);
+        thread::sleep(SETTLE / 2);
+        stream.set_paused(false);
+        thread::sleep(SETTLE);
+        let paused = Instant::now();
+        stream.set_paused(true);
+        thread::sleep(SETTLE + Duration::from_millis(400));
+        let resumed = Instant::now();
+        stream.set_paused(false);
+        let corks = corks.join().expect("the stream was corked and uncorked");
+        assert!(corks[0].0 && !corks[1].0, "{corks:?}");
+        assert!(corks[0].1 >= paused + SETTLE, "corked before the pause was heard");
+        assert!(corks[1].1 >= resumed, "uncorked before the music went on");
     }
 }
