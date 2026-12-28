@@ -50,7 +50,11 @@ jobs:
         run: cargo build --locked --release -p mystify
       - name: Pack for trying it out
         if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: tar -czf mystify-linux.tar.gz -C target/release Mystify
+        run: |
+          mkdir pack
+          cp target/release/Mystify packaging/linux/mystify.desktop packaging/linux/INSTALL.txt pack/
+          cp assets/logo-256.png pack/mystify.png
+          tar -czf mystify-linux.tar.gz -C pack Mystify mystify.desktop mystify.png INSTALL.txt
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         with:
