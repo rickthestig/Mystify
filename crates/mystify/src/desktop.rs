@@ -8,9 +8,10 @@ mod capture;
 #[cfg(windows)]
 pub use capture::before_move;
 
-/// Whether the desktop can be behind the glass here.
+/// Whether the desktop can be behind the glass here. Windows turns it down on a software renderer
+/// when it starts; elsewhere it is not offered there.
 pub fn possible(ctx: &Context) -> bool {
-    cfg!(windows) || ctx.transparent_window()
+    cfg!(windows) || (ctx.transparent_window() && !ctx.software_renderer())
 }
 const DIM: u8 = 50;
 pub const MAX_DIM: u8 = 85;
