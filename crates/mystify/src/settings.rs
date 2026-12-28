@@ -1021,6 +1021,13 @@ impl Desk {
                     }
                 }
                 ui.horizontal(|ui| {
+                    // The cache grows while music plays: measure it again now and then while
+                    // its size is shown.
+                    if ui.ctx.time - this.v.cache_at >= 10. {
+                        this.v.cache_at = ui.ctx.time;
+                        this.jobs.cache(false);
+                    }
+                    ui.ctx.request_repaint_after(Duration::from_secs(10));
                     let size = (this.v.cache_bytes.unwrap_or(0) / 1048576).to_string();
                     if action(
                         ui,

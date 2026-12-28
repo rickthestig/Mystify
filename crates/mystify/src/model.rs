@@ -1115,6 +1115,8 @@ pub struct View {
     /// Settings asked for it. `Mystify::update` has the window and the timings it needs.
     pub copy_debug_info: bool,
     pub cache_bytes: Option<u64>,
+    /// When the cache was last measured for Settings, in `Context::time`.
+    pub cache_at: f64,
     pub scanning: bool,
     pub rescan: bool,
     pub error_serial: u64,
