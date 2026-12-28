@@ -6,6 +6,8 @@
 name: Release
 
 on:
+  push:
+    branches: ['dry-run/**']
   workflow_dispatch:
   pull_request:
     paths:
@@ -73,18 +75,18 @@ jobs:
 
   # On a pull request Checks already does this.
   linux:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push'
     needs: check
     uses: ./.github/workflows/linux.yml
 
   publish:
     if: >-
-      !cancelled() && github.event_name == 'workflow_dispatch'
+      !cancelled() && github.event_name == 'push'
       && needs.check.result == 'success' && needs.windows.result == 'success'
     needs: [check, windows, linux]
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -126,5 +128,6 @@ jobs:
           if [ -n "$(gh release list --limit 1)" ]; then
             changes=(--generate-notes)
           fi
-          gh release create "v$VERSION" files/* --target "$GITHUB_SHA" \
+          echo gh release create "v$VERSION" files/* --target "$GITHUB_SHA" \
             --title "Mystify $VERSION" --notes-file notes.md "${changes[@]}"
+          cat notes.md files/SHA256SUMS.txt; ls -l files
