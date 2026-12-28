@@ -785,12 +785,28 @@ impl Growable {
     }
 }
 
+/// What a window that lets the desktop through draws with, where the scene
+/// keeps alpha (Linux): painting over a pixel can make it more opaque, never
+/// more see-through.
+struct SeeThrough {
+    /// Paints the clear color, alpha included, over the part of the window
+    /// that is drawn again.
+    clear: wgpu::RenderPipeline,
+    /// Takes away the part of the scene that glass will cover.
+    cut: wgpu::RenderPipeline,
+    /// Adds glass where the scene was taken away.
+    glass: wgpu::RenderPipeline,
+    /// Adds the inside of glass drawn at half resolution.
+    half: wgpu::RenderPipeline,
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     shape_pipe: wgpu::RenderPipeline,
     glass_pipe: wgpu::RenderPipeline,
     half_pipe: wgpu::RenderPipeline,
+    see_through: Option<SeeThrough>,
     blur_pipe: wgpu::RenderPipeline,
     present_pipe: wgpu::RenderPipeline,
     stats_pipe: wgpu::ComputePipeline,
@@ -861,7 +877,13 @@ impl Renderer {
         };
         let (shape_mod, glass_mod, blur_mod, stats_mod) = std::thread::scope(|s| {
             let h_shape = s.spawn(|| module("shape", format!("{common}\n{}", include_str!("shape.wgsl"))));
-            let h_glass = s.spawn(|| module("glass", format!("{common}\n{}", include_str!("glass.wgsl"))));
+            // Glass reads the alpha of its backdrop only where the scene keeps it.
+            let h_glass = s.spawn(|| {
+                module(
+                    "glass",
+                    format!("{common}\nconst SCENE_ALPHA: bool = {SCENE_ALPHA};\n{}", include_str!("glass.wgsl")),
+                )
+            });
             let h_blur = s.spawn(|| module("blur", include_str!("blur.wgsl").into()));
             let stats_mod = module("stats", include_str!("stats.wgsl").into());
             (
@@ -997,7 +1019,32 @@ impl Renderer {
         let glass_pl = pipe_layout(&[Some(&glass_layout), Some(&backdrop_layout)]);
         let blur_pl = pipe_layout(&[Some(&blur_layout)]);
         let stats_pl = pipe_layout(&[Some(&stats_layout)]);
-        let (shape_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, stats_pipe) =
+        // Takes away as much of what is there as the source covers.
+        let cut_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let add_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let (shape_pipe, glass_pipe, half_pipe, blur_pipe, present_pipe, stats_pipe, see_through) =
             std::thread::scope(|s| {
                 let h_shape = s.spawn(|| {
                     pipe(
@@ -1041,6 +1088,52 @@ impl Renderer {
                 let h_present = s.spawn(|| {
                     pipe("present", &blur_pl, &blur_mod, ("vs", "present"), TriangleList, output, None, &[])
                 });
+                let h_see = if !SCENE_ALPHA {
+                    None
+                } else {
+                    Some(s.spawn(|| SeeThrough {
+                        clear: pipe(
+                            "clear",
+                            &shape_pl,
+                            &shape_mod,
+                            ("vs", "fs"),
+                            TriangleStrip,
+                            SCENE_FORMAT,
+                            None,
+                            &[],
+                        ),
+                        cut: pipe(
+                            "glass cut",
+                            &glass_pl,
+                            &glass_mod,
+                            ("vs_full", "fs_cut"),
+                            TriangleStrip,
+                            SCENE_FORMAT,
+                            Some(cut_blend),
+                            &[],
+                        ),
+                        glass: pipe(
+                            "glass added",
+                            &glass_pl,
+                            &glass_mod,
+                            ("vs", "fs"),
+                            TriangleStrip,
+                            SCENE_FORMAT,
+                            Some(add_blend),
+                            &[],
+                        ),
+                        half: pipe(
+                            "glass half added",
+                            &shape_pl,
+                            &shape_mod,
+                            ("vs", "fs"),
+                            TriangleStrip,
+                            SCENE_FORMAT,
+                            Some(add_blend),
+                            &[],
+                        ),
+                    }))
+                };
                 let stats_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some("stats"),
                     layout: Some(&stats_pl),
@@ -1056,6 +1149,7 @@ impl Renderer {
                     h_blur.join().expect("blur pipeline"),
                     h_present.join().expect("present pipeline"),
                     stats_pipe,
+                    h_see.map(|h| h.join().expect("see-through pipelines")),
                 )
             });
 
@@ -1135,6 +1229,7 @@ impl Renderer {
             shape_pipe,
             glass_pipe,
             half_pipe,
+            see_through,
             blur_pipe,
             present_pipe,
             stats_pipe,
@@ -1781,9 +1876,7 @@ impl Renderer {
             }
         }
         self.release_levels(&plan);
-        // A part of the window cannot be cleared to a see-through color by
-        // painting over it, so then the whole window is drawn again.
-        if self.full_redraw || (SCENE_ALPHA && data.clear[3] < 1.0) {
+        if self.full_redraw {
             self.damage.valid = false;
         }
         let area = match self.damage.find(data, &plan, screen) {
@@ -1796,15 +1889,18 @@ impl Renderer {
         let whole =
             !nothing && area.x0 <= 0.0 && area.y0 <= 0.0 && area.x1 >= screen.x1 && area.y1 >= screen.y1;
         // A part of the window is cleared by a rectangle in the clear color,
-        // drawn first in the first pass.
+        // drawn first in the first pass. Where the scene keeps alpha it is
+        // drawn without blending, so it can clear to a see-through color too.
+        let clear_alpha = if self.see_through.is_some() { data.clear[3].clamp(0.0, 1.0) } else { 1.0 };
         let clear = (!whole && !nothing).then(|| {
             let c = data.clear;
+            let a = clear_alpha;
             let r = area.grow(4.0);
             plan.shapes.push(ShapeInst {
                 rect: [r.x0, r.y0, r.x1, r.y1],
                 uv: [0.0; 4],
-                color: [c[0], c[1], c[2], 1.0],
-                color2: [c[0], c[1], c[2], 1.0],
+                color: [c[0], c[1], c[2], a],
+                color2: [c[0], c[1], c[2], a],
                 radius: [0.0; 2],
                 stroke: 0.0,
                 soft: 0.0,
@@ -1972,6 +2068,8 @@ impl Renderer {
             let y1 = (area.y1.max(0.0).ceil() as u32).min(t.tex.1);
             (x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1))
         };
+        // Glass in a window that lets the desktop through lets it through too.
+        let see_through = self.see_through.as_ref().filter(|_| data.clear[3] < 1.0);
 
         for (pi, p) in passes.iter().enumerate() {
             let level = t.levels.get(pi).and_then(Option::as_ref);
@@ -2119,8 +2217,14 @@ impl Renderer {
             if let (0, Some(c)) = (pi, clear)
                 && let Some((_, g)) = self.images.get(&0)
             {
-                mode = 1;
-                rp.set_pipeline(&self.shape_pipe);
+                if let Some(st) = &self.see_through {
+                    // Then the shapes after it set their own pipeline.
+                    mode = 0;
+                    rp.set_pipeline(&st.clear);
+                } else {
+                    mode = 1;
+                    rp.set_pipeline(&self.shape_pipe);
+                }
                 rp.set_bind_group(0, &self.shape_group, &[]);
                 rp.set_bind_group(1, &self.atlas_group, &[]);
                 rp.set_bind_group(2, g, &[]);
@@ -2149,6 +2253,28 @@ impl Renderer {
                             continue;
                         }
                         let half = half_shapes[index as usize];
+                        if let Some(st) = see_through {
+                            // The glass takes the place of the scene under it:
+                            // that is taken away first, then the inside at half
+                            // resolution and the rest of the glass are added.
+                            rp.set_pipeline(&st.cut);
+                            rp.set_bind_group(0, &self.glass_group, &[]);
+                            rp.set_bind_group(1, &lv.glass_group, &[]);
+                            rp.draw(0..4, index..index + 1);
+                            if half != u32::MAX {
+                                rp.set_pipeline(&st.half);
+                                rp.set_bind_group(0, &self.shape_group, &[]);
+                                rp.set_bind_group(1, &self.atlas_group, &[]);
+                                rp.set_bind_group(2, &t.half.as_ref().expect("made for this frame").1, &[]);
+                                rp.draw(0..4, half..half + 1);
+                            }
+                            rp.set_pipeline(&st.glass);
+                            rp.set_bind_group(0, &self.glass_group, &[]);
+                            rp.set_bind_group(1, &lv.glass_group, &[]);
+                            rp.draw(0..10, index..index + 1);
+                            mode = 0;
+                            continue;
+                        }
                         if half != u32::MAX {
                             if mode != 1 {
                                 rp.set_pipeline(&self.shape_pipe);

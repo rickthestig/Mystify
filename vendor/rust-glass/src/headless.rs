@@ -174,3 +174,70 @@ impl Headless {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Headless;
+    use crate::prelude::*;
+
+    const W: u32 = 560;
+    const H: u32 = 200;
+
+    /// A see-through window: opaque on the left, nothing on the right, and a large blurred panel
+    /// of glass over both. `dot` is a small square beyond all the glass reads (about 160 pixels
+    /// around its body, for the light its shadow carries).
+    struct SeeThrough {
+        dot: bool,
+    }
+    impl App for SeeThrough {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            ctx.clear_color = Color::rgba(0.0, 0.0, 0.0, 0.0);
+            let mut p = ctx.background();
+            p.fill(rect(0.0, 0.0, 110.0, 200.0), 0.0, Color::rgba(0.2, 0.3, 0.6, 1.0));
+            let blurred = Material { blur: 14.0, ..Material::REGULAR };
+            p.glass(&Glass::new(rect(20.0, 20.0, 180.0, 130.0), 16.0, blurred).darkness(1.0));
+            if self.dot {
+                p.fill(rect(520.0, 176.0, 8.0, 8.0), 0.0, Color::WHITE);
+            }
+        }
+    }
+
+    fn alpha(pixels: &[u8], x: u32, y: u32) -> u8 {
+        pixels[((y * W + x) * 4 + 3) as usize]
+    }
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn see_through_glass_and_partial_frames() {
+        let mut host = Headless::new(W, H, 1.0).unwrap();
+        eprintln!("drawing on {}", host.describe());
+        let mut app = SeeThrough { dot: true };
+        host.settle(&mut app, 1.0);
+        let first = host.pixels();
+        if cfg!(target_os = "linux") {
+            assert_eq!(alpha(&first, 550, 10), 0, "nothing covers this corner");
+            assert_eq!(alpha(&first, 524, 180), 255, "the dot is opaque");
+            assert!(alpha(&first, 60, 85) >= 254, "glass over the opaque part stays opaque");
+            let a = alpha(&first, 160, 85);
+            assert!(a > 20 && a < 235, "glass over the see-through part lets the desktop through: {a}");
+        } else {
+            assert!(first.chunks_exact(4).all(|p| p[3] == 255), "only Linux lets the desktop through");
+        }
+
+        // Taking the dot away draws only its part again, and clears it to nothing.
+        app.dot = false;
+        host.step(&mut app, 1.0 / 60.0, &[]);
+        let redrawn = host.info.gpu.redrawn_px;
+        assert!(host.last_frame_partial() && redrawn <= 64 * 64, "a small change drew {redrawn} pixels again");
+        let partial = host.pixels();
+        if cfg!(target_os = "linux") {
+            assert_eq!(alpha(&partial, 524, 180), 0, "where the dot was is see-through again");
+        }
+        let mut fresh = Headless::new(W, H, 1.0).unwrap();
+        fresh.set_full_redraw(true);
+        fresh.settle(&mut app, 1.0);
+        let whole = fresh.pixels();
+        let off = partial.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(off <= 2, "the frame drawn in part differs from the whole frame by up to {off}");
+    }
+}
