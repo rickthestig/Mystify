@@ -8,6 +8,8 @@
 name: Pull requests of the original repository
 
 on:
+  push:
+    branches: ['dry-run/**']
   schedule:
     - cron: '23 */3 * * *'
   workflow_dispatch:
@@ -37,7 +39,7 @@ jobs:
       - id: list
         env:
           GH_TOKEN: ${{ github.token }}
-          ONE: ${{ inputs.pr }}
+          ONE: ${{ inputs.pr || '90' }}
         run: |
           prs='[]'
           add() {
@@ -57,6 +59,22 @@ jobs:
             done < open.txt
           fi
           echo "prs=$prs" | tee -a "$GITHUB_OUTPUT"
+
+  # Trial only: what a scheduled run would pick, with closed ones counted as open.
+  trial-list:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "open now: $(gh api "repos/$UPSTREAM/pulls?state=open&per_page=10" --jq '[.[].number]')"
+          gh api "repos/$UPSTREAM/pulls?state=all&sort=updated&direction=desc&per_page=10" \
+            --jq '.[] | "\(.number) \(.head.sha) \(.state)"' > open.txt
+          while read -r number sha state; do
+            echo "$number $state seen: $(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=pr-$number-$sha" --jq .total_count)"
+          done < open.txt
 
   pr:
     name: 'PR #${{ matrix.pr.number }}'
