@@ -1,0 +1,163 @@
+# Only for this fork: when the original repository releases a new version, builds that version for
+# Linux, tries it on several distributions, and makes a release here when everything passed.
+#
+# The release starts as a draft, which only people who can write to this repository see. Someone
+# looks at it and publishes it by hand.
+name: Linux releases
+
+on:
+  schedule:
+    - cron: '53 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: A version of the original repository, like 0.9.7. Empty for the newest one.
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: linux-releases
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: Angelydapeely56/Mystify
+
+jobs:
+  find:
+    name: Find the version
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+      sha: ${{ steps.find.outputs.sha }}
+      go: ${{ steps.find.outputs.go }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ONE: ${{ inputs.version }}
+        run: |
+          version=${ONE#v}
+          if [ -z "$version" ]; then
+            version=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+            version=${version#v}
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Not a version: $version"; exit 1; }
+          # The second line, if there is one, is the commit of an annotated tag.
+          sha=$(git ls-remote "https://github.com/$UPSTREAM" "refs/tags/v$version" "refs/tags/v$version^{}" | tail -1 | cut -f1)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::There is no version $version"; exit 1; }
+          go=true
+          if [ -n "$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" "refs/tags/v$version")" ]; then
+            echo "$version is out here already"
+            go=false
+          elif [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # Every finished try leaves a report with this name, so a version that fails, or waits
+            # as a draft, is not built again and again. Starting this by hand tries it again.
+            seen=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=linux-report-$version-$sha" --jq .total_count)
+            if [ "$seen" != 0 ]; then
+              echo "$version was tried already"
+              go=false
+            fi
+          fi
+          printf '%s\n' "version=$version" "sha=$sha" "go=$go" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and try ${{ needs.find.outputs.version }}
+    needs: find
+    if: needs.find.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.find.outputs.version }}
+      SHA: ${{ needs.find.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tools
+          persist-credentials: false
+      - name: Get the source
+        run: |
+          mkdir src dist report
+          git -C src init -q
+          git -C src fetch -q --depth 1 "https://github.com/$UPSTREAM" "$SHA"
+          git -C src checkout -q FETCH_HEAD
+          grep -qx "version = \"$VERSION\"" src/Cargo.toml || { echo "::error::The source is not version $VERSION"; exit 1; }
+      - name: Look for updates here
+        run: |
+          # The original repository has no Linux files, so the app has to find its updates here.
+          # This is the only change to the source.
+          file=crates/mystify/src/updater.rs
+          sed -i "s#\"https://api.github.com/repos/$UPSTREAM/releases/latest\"#\"https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest\"#" "src/$file"
+          git -C src diff | tee report/changes.diff
+          if [ "$(git -C src diff --numstat)" != "$(printf '1\t1\t%s' "$file")" ]; then
+            echo "::error::The address of the updates is not where it was in $file"
+            exit 1
+          fi
+      - name: Test, build and pack
+        run: |
+          docker run --rm -v "$PWD/src:/pr" -v "$PWD/tools/scripts:/tools:ro" -v "$PWD/dist:/dist" \
+            -e CARGO_TERM_COLOR=always ubuntu:22.04 bash /tools/build-pr.sh
+      - name: Start it on several distributions
+        run: ./tools/scripts/try-everywhere.sh dist report
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mystify-linux
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-report-${{ needs.find.outputs.version }}-${{ needs.find.outputs.sha }}
+          path: report/
+
+  release:
+    name: Draft the release
+    needs: [find, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.find.outputs.version }}
+      SHA: ${{ needs.find.outputs.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mystify-linux
+          path: files
+      - name: Draft
+        run: |
+          (cd files && sha256sum -c SHA256SUMS.txt)
+          name=Mystify-$VERSION-linux-x86_64
+          [ "$(cd files && LC_ALL=C ls)" = "$(printf '%s\n' "$name" "$name.tar.gz" SHA256SUMS.txt)" ] || { echo "::error::Unexpected files"; ls files; exit 1; }
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            echo "::error::There is a release or a draft of $VERSION already. Delete the draft to make a new one."
+            exit 1
+          fi
+          cat > notes.md <<END
+          Mystify $VERSION for Linux (x86_64). This is an unofficial build: Mystify's own releases are for Windows only, so please don't report problems with this build to the original project.
+
+          [What's new in $VERSION](https://github.com/$UPSTREAM/releases/tag/v$VERSION)
+
+          ## Install
+
+          Download \`$name.tar.gz\`, unpack it and run \`./Mystify\`. \`INSTALL.txt\` in it has the steps for a launcher entry and an icon.
+
+          The file without \`.tar.gz\` is the program alone. Mystify downloads that one when it updates itself, and it gets its updates from this page.
+
+          ## Tested
+
+          All of Mystify's tests that run on Linux passed. The finished program then opened its window on X11 and on Wayland, and kept running, on Ubuntu 22.04 and 24.04, Debian 13, Fedora and Arch. Signing in, playback, sound and real graphics cards can't be tested this way.
+
+          ## Source
+
+          Built from [\`${SHA:0:7}\`](https://github.com/$UPSTREAM/tree/$SHA) of the original project, with one line changed so that updates come from here. The "Source code" files below hold this fork, not the source of this build.
+          END
+          gh release create "v$VERSION" files/* --draft --latest --target "$GITHUB_SHA" \
+            --title "Mystify $VERSION for Linux" --notes-file notes.md

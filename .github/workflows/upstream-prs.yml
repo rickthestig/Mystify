@@ -100,21 +100,8 @@ jobs:
       - name: Start it on several distributions
         if: ${{ !cancelled() && hashFiles('dist/SHA256SUMS.txt') != '' }}
         run: |
-          failed=()
-          for image in ubuntu:22.04 ubuntu:24.04 debian:13 fedora:latest archlinux:latest; do
-            echo "::group::$image"
-            out=$PWD/report/${image/:/-}
-            mkdir "$out"
-            args=()
-            # See linux.yml.
-            if [ "$image" = ubuntu:22.04 ]; then args=(-e 'XVFB_ARGS=-extension Composite'); fi
-            docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/tools/scripts:/tools:ro" -v "$out:/report" \
-              "${args[@]}" "$image" sh -c '/tools/test-linux-needs.sh && /tools/test-linux.sh /dist /report' \
-              || failed+=("$image")
-            echo "::endgroup::"
-          done
-          echo "PR #$NUMBER at ${SHA:0:7}: failed on ${failed[*]:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
-          [ "${#failed[@]}" = 0 ]
+          echo "PR #$NUMBER at ${SHA:0:7}" | tee -a "$GITHUB_STEP_SUMMARY"
+          ./tools/scripts/try-everywhere.sh dist report
       - name: Keep plain files only
         if: ${{ !cancelled() }}
         run: |

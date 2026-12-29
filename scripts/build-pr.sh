@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Only for this fork, see upstream-prs.yml: runs in an empty ubuntu:22.04 container with a pull
-# request in /pr, and leaves the packed program in /dist.
+# Only for this fork, see upstream-prs.yml and linux-releases.yml: runs in an empty ubuntu:22.04
+# container with a pull request or a version of the original repository in /pr, and leaves the
+# packed program in /dist.
 set -euo pipefail
 apt-get update
 apt-get install -y --no-install-recommends build-essential pkg-config libasound2-dev libssl-dev \
@@ -16,7 +17,7 @@ status=0
 cargo test --locked --no-fail-fast "${crates[@]}" || status=1
 cargo test --locked --no-fail-fast "${crates[@]}" --tests see_through_glass -- --ignored --nocapture || status=1
 cargo build --locked --release -p mystify
-# The pull request can be older than these scripts, or change them.
+# The source can be without these scripts, or have others.
 mkdir -p scripts
 cp /tools/package-linux.sh scripts/package-linux.sh
 scripts/package-linux.sh
