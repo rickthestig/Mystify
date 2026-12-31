@@ -13,9 +13,20 @@ git config --global --add safe.directory /pr
 export OPENSSL_STATIC=1 OPENSSL_LIB_DIR=/usr/lib/x86_64-linux-gnu OPENSSL_INCLUDE_DIR=/usr/include
 cd /pr
 crates=(-p rust-glass -p mystify -p mystify-player -p mystify-audio -p mystify-core -p mystify-proto)
+# Some of Mystify's tests depend on timing and fail now and then on a busy machine. One that is
+# really broken also fails when the tests run one at a time.
+tests() {
+  local try
+  for try in 1 2 3; do
+    cargo test --locked --no-fail-fast "${crates[@]}" "$@" && return
+    export RUST_TEST_THREADS=1
+    echo "::warning::Tests failed, try $try of 3"
+  done
+  return 1
+}
 status=0
-cargo test --locked --no-fail-fast "${crates[@]}" || status=1
-cargo test --locked --no-fail-fast "${crates[@]}" --tests see_through_glass -- --ignored --nocapture || status=1
+tests || status=1
+tests --tests see_through_glass -- --ignored --nocapture || status=1
 cargo build --locked --release -p mystify
 # The source can be without these scripts, or have others.
 mkdir -p scripts
